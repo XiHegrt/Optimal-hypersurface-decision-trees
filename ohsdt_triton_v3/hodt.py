@@ -31,7 +31,7 @@ def _timed_batches(chunks, splits, block_size, deadline):
 def HODT(
     inds, X, y, K, max_depth, N_min, poly_degree=1, earlystop=None,
     block_size_ncs=200_000, block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
-    device="cuda", verbose=True, *, time_limit=None,
+    device="cuda", verbose=True, *, time_limit=None, timings=None,
 ):
     """Search for a tree with K splits over the ordered sample indices inds.
 
@@ -78,6 +78,10 @@ def HODT(
             break
         if verbose:
             print(f"This is stage {stage}")
+        stage_start = perf_counter()
+        if timings is not None and device.startswith("cuda"):
+            torch.cuda.synchronize()
+            stage_start = perf_counter()
         if start == stop:
             continue
         gen_models_GPU(assignments, positive, negative, definitions[start:stop], start, X_device)
@@ -106,6 +110,11 @@ def HODT(
                         break
         del chunks, batches_to_score
         evaluated += stage_count
+        if timings is not None:
+            if device.startswith("cuda"):
+                torch.cuda.synchronize()
+            timings.append({"stage": stage, "seconds": perf_counter() - stage_start,
+                            "candidate_count": stage_count, "evaluated_total": evaluated})
         if verbose:
             print(f"Evaluated {stage_count} nested-combs in stage {stage} ({evaluated} total)")
         if best_error == 0 or (deadline is not None and perf_counter() >= deadline):
