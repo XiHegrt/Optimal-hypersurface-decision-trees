@@ -10,6 +10,21 @@ pairs. For general K it combines reachability and histogram accumulation.
 Candidate generation enumerates only combinations of the required size,
 preserving rule ranks, ancestry filtering, depth limits and early stopping.
 
+With `N_min=None`, the general Triton histogram scorer accepts up to 10
+classes and at most 2^20 leaf labelings. The PyTorch fallback scores 128
+labelings at a time, keeping the earliest minimizer. It estimates a 2 GiB
+workspace for the broadcast and reduction to choose up to 500 trees per
+batch. The estimate excludes the Cartesian label table and resident trees.
+The constrained Triton path retains its eight-class limit.
+
+`HODT(..., time_limit=30)` sets a soft budget in seconds. By default the
+search has no time limit. It checks the clock at stage and batch boundaries.
+Ongoing GPU work, compilation and final tree reconstruction can extend past
+the deadline. On expiration HODT decodes the best completed candidate or
+returns `(None, len(X))` when none was found. A timed search may be partial.
+`HODT_restart` passes the remaining budget to each search and records
+`time_limit` when the total budget is exhausted.
+
 With `N_min`, trees whose fixed samples already fill every leaf can use
 unconstrained scoring. Triton enumerates up to 4,096 reachable assignments
 of at most 12 movable samples. Larger problems use dynamic programming

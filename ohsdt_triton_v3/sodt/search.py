@@ -10,7 +10,7 @@ from .scoring import mintree_batch
 def _score_candidates(trees, combinations, counts, positive, negative, y, num_classes, n_min, labels):
     leaves = combinations.size(1) + 1
     supported = (
-        labels is None and 2 <= leaves <= 10 and 1 <= num_classes <= 8
+        labels is None and 2 <= leaves <= 10 and 1 <= num_classes <= (10 if n_min is None else 8)
         and num_classes ** leaves <= 1 << 20 and trees.size(-1) <= 8191
         and y.is_cuda and y.ndim == 1 and y.is_contiguous() and y.dtype == torch.int64
         and y.device == trees.device == positive.device == negative.device

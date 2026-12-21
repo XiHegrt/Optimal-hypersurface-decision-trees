@@ -26,16 +26,32 @@ def reachable_leaves(trees, positive, negative):
     return (allowed | (children_one_base < 2)[..., None]).all(dim=2)
 
 
+_LABEL_CHUNK = 128
+
+
 def perturb_optimal(reachable, y, leaf_labels):
     """Return each tree's minimum error and its row in leaf_labels.
 
     leaf_labels contains all labelings in the same leaf order as reachable.
     A sample may pick any reachable leaf, with no minimum leaf size.
     """
-    label_matches = leaf_labels[:, :, None] == y[None, None, :]
-    correct = (reachable[:, None, :, :] & label_matches[None, :, :, :]).any(dim=2)
-    best_costs, best_label_indices = (y.numel() - correct.sum(dim=-1)).min(dim=1)
-    return best_costs, best_label_indices
+    if not len(leaf_labels):
+        raise ValueError("Expected at least one leaf labeling.")
+    count_type = torch.int32 if y.numel() < 2**31 else torch.int64
+    for start in range(0, len(leaf_labels), _LABEL_CHUNK):
+        labels = leaf_labels[start:start + _LABEL_CHUNK]
+        matches = labels[:, :, None] == y
+        correct = (reachable[:, None] & matches[None]).any(dim=2)
+        cost, row = (y.numel() - correct.sum(dim=-1, dtype=count_type)).min(dim=1)
+        del matches, correct
+        if start == 0:
+            best_cost, best_row = cost, row
+        else:
+            # Earlier Cartesian rows win ties, including across tiles.
+            better = cost < best_cost
+            best_row = torch.where(better, start + row, best_row)
+            best_cost = torch.minimum(best_cost, cost)
+    return best_cost.long(), best_row
 
 
 def _check_majority_shortcut(reachable, y, num_classes):

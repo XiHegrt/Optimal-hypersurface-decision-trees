@@ -23,9 +23,9 @@ def HODT_restart(
       block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
     seed=2024, device="cuda", verbose=True,
 ):
-    """Return the best tree, its objective, and the history of completed runs.
+    """Return the best tree, its objective, and the run history.
 
-    total_time_limit is in seconds and is checked between HODT calls.
+    Each search receives the remaining soft time budget in seconds.
     CUDA OOM ends the experiment so the fixed earlystop can be recalibrated.
     """
     rng = np.random.default_rng(seed)
@@ -45,9 +45,11 @@ def HODT_restart(
                 inds, X, y, K, max_depth, N_min, poly_degree=poly_degree,
                 earlystop=earlystop, block_size_ncs=block_size_ncs,
                 block_size_sodt_vec=block_size_sodt_vec, device=device,
-                verbose=verbose,
+                verbose=verbose, time_limit=total_time_limit - (run_start - start),
             )[:2]
             torch.cuda.synchronize(device)
+            if perf_counter() - start >= total_time_limit:
+                status = "time_limit"
         except torch.cuda.OutOfMemoryError:
             tree, cost = None, inf
             status = "oom"
@@ -70,7 +72,7 @@ def HODT_restart(
         print(record)
         del tree
 
-        if status == "oom" or best_cost == 0 or earlystop == len(X) or cost == inf:
+        if status != "completed" or best_cost == 0 or earlystop == len(X) or cost == inf:
             break
 
     return best_tree, best_cost, history

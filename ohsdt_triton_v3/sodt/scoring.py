@@ -1,6 +1,17 @@
 import torch
 
-from .reachable import reachable_leaves, score_trees
+from .reachable import _LABEL_CHUNK, reachable_leaves, score_trees
+
+
+_SCORING_WORKSPACE_BYTES = 2 << 30
+
+
+def _tree_batch_size(samples, leaves, label_rows):
+    # Bound the boolean broadcast and reduction casts in perturb_optimal.
+    # This is a workspace estimate, separate from resident rules and trees.
+    width = min(label_rows, _LABEL_CHUNK)
+    per_tree = samples * width * (leaves + 1 + 8)
+    return max(1, min(500, _SCORING_WORKSPACE_BYTES // max(1, per_tree)))
 
 
 def leaf_memberships(trees, pos_hyper_asgns, neg_hyper_asgns):
@@ -50,7 +61,10 @@ def mintree_batch(ts_stack, pos_hyper_asgns, neg_hyper_asgns, y, N_min, L, leaf_
 
     scores = []
     label_indices = []
-    for block in ts_stack.split(500):
+    batch = 500
+    if N_min is None:
+        batch = _tree_batch_size(y.numel(), leaf_labels.shape[1], len(leaf_labels))
+    for block in ts_stack.split(batch):
         reachable = reachable_leaves(block, pos_hyper_asgns, neg_hyper_asgns)
         block_costs, block_labels = score_trees(reachable, y, leaf_labels, L + 1, N_min=N_min)
         scores.append(block_costs)

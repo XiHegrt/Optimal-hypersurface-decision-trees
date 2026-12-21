@@ -7,7 +7,7 @@ import triton.language as tl
 
 def supports(M, H):
     """Limits bound the per-tree histogram and Cartesian product workspace."""
-    return 1 <= H <= 10 and 1 <= M <= 8 and M ** H <= 1 << 20
+    return 1 <= H <= 10 and 1 <= M <= 10 and M ** H <= 1 << 20
 
 
 @triton.jit
@@ -95,7 +95,7 @@ def _best_group(Keys, Costs, Rows, GROUPS: tl.constexpr, TOTAL: tl.constexpr,
 def score_masks(masks, y, M, H):
     """Return (cost, first Cartesian label row) per tree for the packed [T,N] masks."""
     if not supports(M, H):
-        raise ValueError("requires 1 <= H <= 10, 1 <= M <= 8, M ** H <= 2 ** 20")
+        raise ValueError("requires 1 <= H <= 10, 1 <= M <= 10, M ** H <= 2 ** 20")
     if (masks.ndim != 2 or masks.dtype != torch.int32 or not masks.is_contiguous()
             or not masks.is_cuda or y.device != masks.device or y.dtype != torch.int64
             or y.ndim != 1 or not y.is_contiguous() or y.numel() != masks.shape[1]):
