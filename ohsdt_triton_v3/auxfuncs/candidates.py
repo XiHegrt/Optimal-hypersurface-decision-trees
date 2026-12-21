@@ -26,7 +26,9 @@ def _unrank_into(rows, first, indices, limits):
     rows[:, 0] = indices[ranks]
 
 
-def _rule_batches(inds, stages, dimension, combination_size, device):
+def _rule_batches(inds, dimension, combination_size, device):
+    """Enumerate rules and their complements within the same candidate pool."""
+    stages = len(inds)
     size = combination_size
     use_complements = size != dimension
     indices = torch.as_tensor(inds, dtype=torch.long, device=device)

@@ -5,6 +5,41 @@ labels by minimizing the exact reachable-leaf error, then perturbs the
 winning splits to realize the selected routes. With `N_min`, every leaf
 must receive strictly more than `N_min` samples.
 
+## Candidate pool and objective
+
+`HODT(..., candidate_prefix=m)` draws split definitions from the first
+`m` entries of the ordered `inds`. With embedded dimension `d`, there are
+`C(min(m, len(inds)), d)` possible rules. Complement enumeration uses this
+same pool. Every rule is evaluated on **all rows of X and y**, including
+samples outside the prefix. Leaf constraints and tree reconstruction also
+use the full training set.
+
+For example, given 145 training rows with 14 features, this search uses
+119 quadratic features and at most `C(121, 119) = 7,260` rules. A two-split
+search can evaluate many more rule pairs.
+
+```python
+tree, objective = HODT(
+    inds, X, y, K=2, max_depth=2, N_min=None,
+    poly_degree=2, candidate_prefix=121,
+)
+```
+
+`candidate_prefix=None` uses all indices. Negative lengths are invalid.
+A pool of exactly `d` samples defines one rule. If the pool cannot supply
+`K` distinct rules, HODT returns `(None, inf)`. Each `HODT_restart` search
+shuffles the indices and records the effective `candidate_prefix` in its
+history. A full pool requires only one search.
+
+The example CSV loader `load_dataset(path, device, noise_std=1e-4)` adds
+Gaussian noise to normalized features before embedding, using NumPy seed
+2024. This helps avoid numerical failures when realizing quadratic splits.
+Changing the scale can change the fitted tree and objective. Use
+`noise_std=1e-8` to reproduce the previous preprocessing or `0` to disable
+noise. HODT and HODT_restart add no noise to the supplied tensors.
+
+## Search and scoring
+
 The CUDA path scores unconstrained two-split trees directly from rule
 pairs. For general K it combines reachability and histogram accumulation.
 Candidate generation enumerates only combinations of the required size,
@@ -40,6 +75,8 @@ states and 64 leaf labelings. The exact PyTorch fallback and final route
 recovery use only the outstanding quotas. Their state count is the product
 of (remaining quota + 1) over leaves, which can still grow with tree size.
 
+## Running the example and CUDA tests
+
 Run the example from the workspace root with the repository virtualenv.
 Triton uses a C compiler and the active Python interpreter's headers.
 If the headers are outside the standard include directories, provide them
@@ -47,6 +84,8 @@ through `CPATH`. This workspace can use the bundled Python 3.12 headers.
 
 ```bash
 headers="$PWD/cuPDLPx/local-python-dev/usr/include"
-CPATH="$headers/python3.12:$headers${CPATH:+:$CPATH}" \
-  /home/eren/cuda/torch/venv-torch/bin/python ODT/OHSDT/ohsdt_triton_v3/run_hodt.py
+export CPATH="$headers/python3.12:$headers${CPATH:+:$CPATH}"
+/home/eren/cuda/torch/venv-torch/bin/python ODT/OHSDT/ohsdt_triton_v3/run_hodt.py
+PYTHONPATH="$PWD/ODT/OHSDT" /home/eren/cuda/torch/venv-torch/bin/python \
+  -m unittest discover -s ODT/OHSDT/ohsdt_triton_v3/tests -v
 ```

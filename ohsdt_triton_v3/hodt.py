@@ -1,4 +1,5 @@
 from math import comb, inf
+from operator import index
 from time import perf_counter
 
 import torch
@@ -8,6 +9,15 @@ from .auxfuncs.candidates import _rule_batches, gen_models_GPU
 from .auxfuncs.features import embedding
 from .auxfuncs.tree import Tree, decode_tree
 from .sodt.search import map_sodt
+
+
+def _prefix_length(candidate_prefix, count):
+    if candidate_prefix is None:
+        return count
+    length = index(candidate_prefix)
+    if length < 0:
+        raise ValueError("candidate_prefix must be non-negative")
+    return min(length, count)
 
 
 def _timed_batches(chunks, splits, block_size, deadline):
@@ -29,7 +39,7 @@ def _timed_batches(chunks, splits, block_size, deadline):
 
 
 def HODT(
-    inds, X, y, K, max_depth, N_min, poly_degree=1, earlystop=None,
+    inds, X, y, K, max_depth, N_min, poly_degree=1, candidate_prefix=None,
     block_size_ncs=200_000, block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
     device="cuda", verbose=True, *, time_limit=None, timings=None,
 ):
@@ -39,25 +49,28 @@ def HODT(
     Split realization assumes general position in the embedded feature space.
     max_depth bounds internal-node depth (root at zero). When set, N_min
     requires strictly more than N_min assigned training samples in each leaf.
-    earlystop limits how many stages of candidate generation are evaluated.
+    Only inds[:candidate_prefix] may define splits (default: all inds).
+    Scoring, leaf constraints and tree reconstruction use every row of X and y.
     time_limit is a soft budget in seconds. Finish the current unit of work
     and decode the best completed candidate, if any, on expiration.
     """
     deadline = None if time_limit is None else perf_counter() + time_limit
     X_embed = embedding(X, poly_degree)
     sample_count, dimension = X_embed.shape
-    index_count = len(inds)
-    if index_count <= dimension:
-        return None, inf, inds
+    pool_size = _prefix_length(candidate_prefix, len(inds))
+    candidate_inds = inds[:pool_size]
+    rule_count = comb(pool_size, dimension)
+    if rule_count < K:
+        return None, inf
     if N_min is not None and sample_count < (K + 1) * (N_min + 1):
         return None, sample_count
     if deadline is not None and perf_counter() >= deadline:
         return None, sample_count
 
-    stages = index_count if earlystop is None else min(index_count, earlystop)
-    combination_size = min(dimension, index_count - dimension)
-    use_complements = combination_size != dimension
-    rule_count = comb(stages, combination_size)
+    # When the entire pool defines one rule, enumerate it directly.
+    omitted = pool_size - dimension
+    use_complements = 0 < omitted < dimension
+    combination_size = omitted if use_complements else dimension
     block_index = K - 2 if use_complements else K - 1
     block_size_sodt = block_size_sodt_vec[block_index]
     max_depth = K if max_depth is None else max_depth
@@ -72,7 +85,7 @@ def HODT(
     evaluated = 0
     best_error = sample_count + 1
 
-    batches = _rule_batches(inds, stages, dimension, combination_size, device)
+    batches = _rule_batches(candidate_inds, dimension, combination_size, device)
     for stage, (start, stop, definitions) in enumerate(batches):
         if deadline is not None and perf_counter() >= deadline:
             break
