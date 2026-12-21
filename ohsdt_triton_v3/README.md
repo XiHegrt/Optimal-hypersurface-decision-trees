@@ -17,6 +17,13 @@ workspace for the broadcast and reduction to choose up to 500 trees per
 batch. The estimate excludes the Cartesian label table and resident trees.
 The constrained Triton path retains its eight-class limit.
 
+For unconstrained multiclass histogram scoring, HODT carries the best
+completed tree's error across SODT blocks and candidate generation stages.
+The raw reachability histogram gives a lower bound from samples fixed to
+a single leaf and samples with no reachable leaf. When this bound reaches
+the incumbent, the scorer skips the subset transform and label search.
+The existing block and label tie order is preserved.
+
 `HODT(..., time_limit=30)` sets a soft budget in seconds. By default the
 search has no time limit. It checks the clock at stage and batch boundaries.
 Ongoing GPU work, compilation and final tree reconstruction can extend past

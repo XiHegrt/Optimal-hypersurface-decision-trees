@@ -7,7 +7,8 @@ from .general import fused_insertion_slots
 from .scoring import mintree_batch
 
 
-def _score_candidates(trees, combinations, counts, positive, negative, y, num_classes, n_min, labels):
+def _score_candidates(trees, combinations, counts, positive, negative, y, num_classes, n_min, labels,
+                      incumbent=None):
     leaves = combinations.size(1) + 1
     supported = (
         labels is None and 2 <= leaves <= 10 and 1 <= num_classes <= (10 if n_min is None else 8)
@@ -36,7 +37,9 @@ def _score_candidates(trees, combinations, counts, positive, negative, y, num_cl
     for start in range(0, len(rows), chunk):
         block = rows[start:start + chunk]
         if n_min is None:
-            batch_costs, batch_labels = fused_hist.scorer(block, positive, negative, y, num_classes, leaves)
+            batch_costs, batch_labels = fused_hist.scorer(
+                block, positive, negative, y, num_classes, leaves, incumbent=incumbent,
+            )
         else:
             masks = direct.pack(block, positive, negative, leaves)
             batch_costs, batch_labels = constrained.score_masks(masks, y, num_classes, leaves, n_min)
@@ -53,7 +56,8 @@ def _score_candidates(trees, combinations, counts, positive, negative, y, num_cl
 
 
 def batch_sodt_GPU(ncs_arMats, pos_hyper_asgns, neg_hyper_asgns, y, L,
-                   Nmin=None, max_depth=None, device="cuda", leaf_labels=None, *, _binary_masks=False):
+                   Nmin=None, max_depth=None, device="cuda", leaf_labels=None, *, _binary_masks=False,
+                   incumbent=None):
     matrices = ncs_arMats.to(device)
     batch, _, k = matrices.shape
     if not batch or (Nmin is not None and y.numel() < (k + 1) * (Nmin + 1)):
@@ -78,14 +82,14 @@ def batch_sodt_GPU(ncs_arMats, pos_hyper_asgns, neg_hyper_asgns, y, L,
         if not trees.size(1):
             return None, y.numel(), None
     return _score_candidates(trees, combinations, counts, pos_hyper_asgns, neg_hyper_asgns,
-                             y, L + 1, Nmin, leaf_labels)
+                             y, L + 1, Nmin, leaf_labels, incumbent)
 
 
 def map_sodt(ncs_arMats, pos_hyper_asgns, neg_hyper_asgns, y, max_depth, N_min, L,
-             block_size_sodt, leaf_labels=None, *, _binary_masks=False):
+             block_size_sodt, leaf_labels=None, *, _binary_masks=False, incumbent=None):
     if 0 < len(ncs_arMats) <= block_size_sodt:
         return batch_sodt_GPU(ncs_arMats, pos_hyper_asgns, neg_hyper_asgns, y, L, N_min,
-                              max_depth, pos_hyper_asgns.device, leaf_labels)
+                              max_depth, pos_hyper_asgns.device, leaf_labels, incumbent=incumbent)
     # Reduce the winners of several K=2 blocks together, preserving block order.
     if (ncs_arMats.is_cuda and ncs_arMats.shape[2] == 2 and (max_depth is None or max_depth >= 1)
             and N_min is None and leaf_labels is None and block_size_sodt < len(ncs_arMats)):
@@ -100,7 +104,10 @@ def map_sodt(ncs_arMats, pos_hyper_asgns, neg_hyper_asgns, y, max_depth, N_min, 
     best = (None, y.numel(), None)
     for block in ncs_arMats.split(block_size_sodt):
         result = batch_sodt_GPU(block, pos_hyper_asgns, neg_hyper_asgns, y, L, N_min, max_depth,
-                                pos_hyper_asgns.device, leaf_labels)
+                                pos_hyper_asgns.device, leaf_labels, incumbent=incumbent)
         if result[0] is not None and (best[0] is None or result[1] < best[1]):
             best = result
+            # Tighten only between SODT blocks to retain the within-block tie order.
+            if incumbent is not None:
+                incumbent = min(incumbent, int(result[1]))
     return best

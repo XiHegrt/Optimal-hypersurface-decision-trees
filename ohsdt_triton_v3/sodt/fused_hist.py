@@ -6,11 +6,11 @@ from .direct import _subtree_masks
 from .hist import _best_group, _multiclass_rows, _zeta_step, supports
 
 
-@triton.jit
-def _route_hist(Meta, Pos, Neg, Y, Zeta, Costs, Rows,
+@triton.jit(do_not_specialize=["incumbent"])
+def _route_hist(Meta, Pos, Neg, Y, Zeta, Costs, Rows, Bounds, incumbent,
                 N: tl.constexpr, H: tl.constexpr, M: tl.constexpr, BINS: tl.constexpr,
                 PR: tl.constexpr, PS: tl.constexpr, NR: tl.constexpr, NS: tl.constexpr,
-                B: tl.constexpr):
+                B: tl.constexpr, PRUNE: tl.constexpr):
     tree = tl.program_id(0)
     sample = tl.arange(0, B)
     hist = tl.full((BINS,), 0, tl.int32)
@@ -44,14 +44,47 @@ def _route_hist(Meta, Pos, Neg, Y, Zeta, Costs, Rows,
         tl.store(Costs + tree, cost)
         tl.store(Rows + tree, row)
     else:
-        for b in tl.static_range(H):
-            hist = _zeta_step(hist, (bins & (1 << b)) != 0,
-                              BINS >> (b + 1), 1 << b)
-        tl.store(Zeta + tree.to(tl.int64) * BINS + bins, hist)
+        lower_bound = 0
+        if PRUNE:
+            options = bins & ((1 << H) - 1)
+            # A zero mask is always wrong. Singleton masks fix a leaf.
+            lower_bound = tl.sum(tl.where(options == 0, hist, 0), 0)
+            for leaf in tl.static_range(H):
+                fixed = tl.where(options == (1 << leaf), hist, 0)
+                counts = tl.sum(tl.reshape(fixed, (BINS >> H, 1 << H)), 1)
+                lower_bound += tl.sum(counts, 0) - tl.max(counts, 0)
+            tl.store(Bounds + tree, lower_bound)
+        if not PRUNE or lower_bound < incumbent:
+            for b in tl.static_range(H):
+                hist = _zeta_step(hist, (bins & (1 << b)) != 0,
+                                  BINS >> (b + 1), 1 << b)
+            tl.store(Zeta + tree.to(tl.int64) * BINS + bins, hist)
 
 
-def scorer(trees, p, n, y, M, H):
-    """Return per-tree (costs, label indices) for the exact unconstrained objective."""
+@triton.jit(do_not_specialize=["incumbent"])
+def _pruned_multiclass_rows(Zeta, Costs, Rows, Keys, Bounds, incumbent,
+                            N: tl.constexpr, M: tl.constexpr, H: tl.constexpr,
+                            BINS: tl.constexpr, TOTAL: tl.constexpr,
+                            GROUPS: tl.constexpr, BLOCK: tl.constexpr):
+    tree, group = tl.program_id(0), tl.program_id(1)
+    if tl.load(Bounds + tree) < incumbent:
+        _multiclass_rows(Zeta, Costs, Rows, Keys, M, H, BINS, TOTAL, GROUPS, BLOCK)
+    else:
+        # The sentinel cannot win against a feasible improvement.
+        if GROUPS == 1:
+            tl.store(Costs + tree, N + 1)
+            tl.store(Rows + tree, 0)
+        else:
+            tl.store(Keys + tree.to(tl.int64) * GROUPS + group,
+                     tl.full((), N + 1, tl.int64) * TOTAL)
+
+
+def scorer(trees, p, n, y, M, H, *, incumbent=None):
+    """Return per-tree costs and label indices, with optional multiclass pruning.
+
+    A pruned tree receives cost len(y) + 1 and a dummy label index.
+    Remaining trees are scored exactly.
+    """
     if (not supports(M, H) or trees.ndim != 2 or p.ndim != 2 or p.shape != n.shape
             or trees.dtype not in (torch.int32, torch.int64) or not trees.is_cuda
             or not (trees.device == p.device == n.device == y.device) or y.ndim != 1
@@ -72,14 +105,24 @@ def scorer(trees, p, n, y, M, H):
                                    W.bit_length() - 1)
     bins = triton.next_power_of_2(M << H)
     zeta = torch.empty((T, bins), device=y.device, dtype=torch.int32) if M != 2 else trees
+    prune = M > 2 and incumbent is not None and incumbent <= N
+    bounds = torch.empty(T, device=y.device, dtype=torch.int32) if prune else costs
     tile = min(1024, triton.next_power_of_2(N))
-    _route_hist[(T,)](meta, p, n, y, zeta, costs, rows, N, H, M, bins, *p.stride(), *n.stride(), tile)
+    _route_hist[(T,)](
+        meta, p, n, y, zeta, costs, rows, bounds, incumbent if prune else N + 1,
+        N, H, M, bins, *p.stride(), *n.stride(), tile, prune,
+    )
     if M != 2:
         total = M ** H
         tile = min(256, triton.next_power_of_2(total))
         groups = triton.cdiv(total, tile)
         keys = torch.empty((T, groups), dtype=torch.int64, device=y.device) if groups > 1 else rows
-        _multiclass_rows[(T, groups)](zeta, costs, rows, keys, M, H, bins, total, groups, tile)
+        if prune:
+            _pruned_multiclass_rows[(T, groups)](
+                zeta, costs, rows, keys, bounds, incumbent, N, M, H, bins, total, groups, tile,
+            )
+        else:
+            _multiclass_rows[(T, groups)](zeta, costs, rows, keys, M, H, bins, total, groups, tile)
         if groups > 1:
             _best_group[(T,)](keys, costs, rows, groups, total, triton.next_power_of_2(groups))
     return costs, rows

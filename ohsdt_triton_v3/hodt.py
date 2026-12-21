@@ -94,6 +94,7 @@ def HODT(
             tree, cost, label = map_sodt(
                 batch, positive, negative, y_device, max_depth, N_min, max_label,
                 block_size_sodt,
+                incumbent=best_error if N_min is None and 2 <= max_label <= 9 else None,
             )
             del batch
             if tree is not None:
