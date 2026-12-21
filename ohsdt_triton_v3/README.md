@@ -14,6 +14,21 @@ same pool. Every rule is evaluated on **all rows of X and y**, including
 samples outside the prefix. Leaf constraints and tree reconstruction also
 use the full training set.
 
+Both `HODT` and `HODT_restart` accept the keyword `cache_rule_weights`.
+
+- `False` (default) saves device memory by refitting the winning rules in
+  float64. A different solve batch or precision can change near-zero signs.
+- `True` reuses the fitted search weights during reconstruction. It reserves
+  one row of `d` values per rule in the feature dtype. For 45,150 rules and
+  299 float64 features this adds about 103 MiB. Caching avoids a second fit
+  but cannot guarantee that a strict perturbation exists in finite precision.
+
+Both modes still solve for the perturbation directions and verify the result.
+Before returning a tree, HODT replays prediction on the training rows with
+the same dot products as `Tree.tree_pred`. A strict sign violation, a change
+of leaf (even between equal labels), a leaf quota violation or an error
+count different from the search objective raises `ValueError`.
+
 For example, given 145 training rows with 14 features, this search uses
 119 quadratic features and at most `C(121, 119) = 7,260` rules. A two-split
 search can evaluate many more rule pairs.

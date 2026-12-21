@@ -41,7 +41,7 @@ def _timed_batches(chunks, splits, block_size, deadline):
 def HODT(
     inds, X, y, K, max_depth, N_min, poly_degree=1, candidate_prefix=None,
     block_size_ncs=200_000, block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
-    device="cuda", verbose=True, *, time_limit=None, timings=None,
+    device="cuda", verbose=True, *, time_limit=None, timings=None, cache_rule_weights=False,
 ):
     """Search for a tree with K splits over the ordered sample indices inds.
 
@@ -51,6 +51,9 @@ def HODT(
     requires strictly more than N_min assigned training samples in each leaf.
     Only inds[:candidate_prefix] may define splits (default: all inds).
     Scoring, leaf constraints and tree reconstruction use every row of X and y.
+    cache_rule_weights=False saves memory by refitting the winning rules in
+    float64. True keeps the search weights for every rule on device, avoiding
+    numerical differences from refitting. Both modes verify the returned tree.
     time_limit is a soft budget in seconds. Finish the current unit of work
     and decode the best completed candidate, if any, on expiration.
     """
@@ -80,6 +83,9 @@ def HODT(
     assignments = torch.empty((rule_count, sample_count), dtype=torch.int8, device=device)
     positive = torch.empty_like(assignments)
     negative = torch.empty_like(assignments)
+    # A later configuration can use any earlier rule. Re-solving a smaller
+    # batch at decode time can change signs for ill-conditioned definitions.
+    rule_weights = X_device.new_empty((rule_count, dimension)) if cache_rule_weights else None
     configurations = [torch.empty((0, size + 1, size), dtype=torch.int32) for size in range(K + 1)]
     best_candidate, best_cost, best_label = None, sample_count, None
     evaluated = 0
@@ -97,7 +103,8 @@ def HODT(
             stage_start = perf_counter()
         if start == stop:
             continue
-        gen_models_GPU(assignments, positive, negative, definitions[start:stop], start, X_device)
+        gen_models_GPU(assignments, positive, negative, definitions[start:stop], start, X_device,
+                       rule_weights=rule_weights)
         chunks = _grow_configurations(
             configurations, start, stop, definitions, assignments, int(block_size_ncs),
         )
@@ -137,11 +144,19 @@ def HODT(
         return None, best_cost
 
     rules = best_candidate[best_candidate >= 0].long()
-    values = decode_tree(
-        X_device, best_candidate, y_device, definitions[rules], positive[rules], negative[rules],
-        leaf_labels=(best_label // ((max_label + 1) ** torch.arange(K, -1, -1, device=y_device.device))) % (max_label + 1), N_min=N_min,
+    weights = rule_weights[rules] if rule_weights is not None else None
+    pos, neg = positive[rules], negative[rules]
+    del rule_weights, assignments, positive, negative
+    powers = (max_label + 1) ** torch.arange(K, -1, -1, device=y_device.device)
+    values, assigned_leaves = decode_tree(
+        X_device, best_candidate, y_device, definitions[rules], pos, neg,
+        leaf_labels=(best_label // powers) % (max_label + 1), N_min=N_min,
+        weights=weights, return_assignment=True,
     )
     best_tree = Tree.array_to_tree(values)
+    features = (X_device.to(best_tree.value.dtype) if X.device == X_device.device
+                else best_tree._features(X, poly_degree))
+    best_tree._validate_training(features, y_device, assigned_leaves, pos, neg, best_error, N_min)
     if best_error == 0 or verbose:
         print("Best configuration found:")
         best_tree.print_tree()

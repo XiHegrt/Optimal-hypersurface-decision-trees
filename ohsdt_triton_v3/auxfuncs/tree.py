@@ -1,3 +1,5 @@
+from collections import deque
+
 import torch
 
 from ..sodt.reachable import optimal_assignment, reachable_leaves
@@ -44,24 +46,27 @@ def _perturb_weights(X, definitions, weights, tree, assigned_leaves, positive, n
     return perturbed
 
 
-def decode_tree(X_embed, t, y, definitions, pos_asgns, neg_asgns, *, leaf_labels=None, N_min=None):
-    """Decode a heap tree and realize its selected labels when supplied."""
+def decode_tree(X_embed, t, y, definitions, pos_asgns, neg_asgns, *, leaf_labels=None, N_min=None,
+                weights=None, return_assignment=False):
+    """Decode a heap tree, optionally returning each sample's selected leaf slot."""
     split_slots = torch.where(t >= 0)[0]
+    assigned_leaves = None
     if leaf_labels is None:
         weights = fit_w(X_embed, definitions.to(X_embed.device)).to(t.device)
         leaf_labels = calculate_pred(t, y, pos_asgns, neg_asgns)
     else:
         X_embed = X_embed.to(device=t.device, dtype=torch.float64)
         definitions = definitions.to(t.device)
-        weights = fit_w(X_embed, definitions)
+        weights = fit_w(X_embed, definitions) if weights is None else weights.to(X_embed)
         if split_slots.numel():
             local_tree = t.clone()
             local_tree[split_slots] = torch.arange(len(split_slots), dtype=t.dtype, device=t.device)
             reachable = reachable_leaves(local_tree[None], pos_asgns, neg_asgns)[0]
             leaf_slots = torch.where(t == -2)[0]
             assignment = optimal_assignment(reachable, y, leaf_labels, N_min)
+            assigned_leaves = leaf_slots[assignment]
             weights = _perturb_weights(
-                X_embed, definitions, weights, t, leaf_slots[assignment], pos_asgns, neg_asgns
+                X_embed, definitions, weights, t, assigned_leaves, pos_asgns, neg_asgns
             )
 
     labeled = t.clone()
@@ -69,7 +74,7 @@ def decode_tree(X_embed, t, y, definitions, pos_asgns, neg_asgns, *, leaf_labels
     values = labeled.tolist()
     for slot, weight in zip(split_slots.tolist(), weights):
         values[slot] = weight
-    return values
+    return (values, assigned_leaves) if return_assignment else values
 
 
 def unrank_tree(X, poly_degree, t, y, inds, K, pos_asgns, neg_asgns):
@@ -111,6 +116,47 @@ class Tree:
             X = X.to(self.value.device)
             return embedding(X, poly_degree).to(self.value.dtype)
         return embedding(X, poly_degree)
+
+    @torch.no_grad()
+    def _validate_training(self, features, y, assigned_leaves, positive, negative, cost, N_min):
+        """Replay the returned tree in heap order, including off-path strict signs."""
+        slots = torch.zeros_like(assigned_leaves)
+        predictions = torch.empty_like(y)
+        pending = deque([(self, 0)])
+        valid = torch.ones((), dtype=torch.bool, device=y.device)
+        counts = []
+        rule = 0
+        while pending:
+            node, slot = pending.popleft()
+            arriving = slots == slot
+            if node.left is None:
+                predictions.masked_fill_(arriving, node.value)
+                if N_min is not None:
+                    counts.append(arriving.sum())
+                continue
+
+            # GEMM can round differently from _leaf_for. Keep the scalar dots
+            # on device and branch on masks without a host sync per sample.
+            scores = torch.stack([torch.dot(node.value, row) for row in features]) - 1
+            left, right = scores > 0, scores < 0
+            valid &= torch.isfinite(scores).all()
+            valid &= (~arriving | left | right).all()
+            valid &= (~positive[rule].bool() | left).all()
+            valid &= (~negative[rule].bool() | right).all()
+            rule += 1
+            child = 2 * slot + 1
+            slots = torch.where(arriving, child + right.long(), slots)
+            pending.extend(((node.left, child), (node.right, child + 1)))
+
+        if not valid:
+            raise ValueError("The returned tree violates a required strict training sign.")
+        if not torch.equal(slots, assigned_leaves):
+            raise ValueError("The returned tree does not realize the selected training routes.")
+        if N_min is not None and (torch.stack(counts) <= N_min).any():
+            raise ValueError("The returned tree violates N_min on the training samples.")
+        actual = int((predictions != y).sum())
+        if actual != cost:
+            raise ValueError(f"The returned tree has {actual} training errors, expected {cost}.")
 
     def _leaf_for(self, sample):
         node, depth = self, 0

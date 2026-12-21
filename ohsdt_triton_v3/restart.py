@@ -21,12 +21,13 @@ def HODT_restart(
     X, y, K, max_depth, N_min, *, candidate_prefix=None, total_time_limit, poly_degree=1,
     block_size_ncs=200_000,
     block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
-    seed=2024, device="cuda", verbose=True,
+    seed=2024, device="cuda", verbose=True, cache_rule_weights=False,
 ):
     """Return the best tree, its objective, and the run history.
 
     Each search draws a new permutation and scores on the full X and y.
     A full candidate pool needs only one search. CUDA OOM ends the experiment.
+    cache_rule_weights enables HODT's per-search weight cache for each run.
     """
     rng = np.random.default_rng(seed)
     candidate_prefix = _prefix_length(candidate_prefix, len(X))
@@ -45,6 +46,7 @@ def HODT_restart(
                 inds, X, y, K, max_depth, N_min, poly_degree=poly_degree,
                 candidate_prefix=candidate_prefix, block_size_ncs=block_size_ncs,
                 block_size_sodt_vec=block_size_sodt_vec, device=device,
+                cache_rule_weights=cache_rule_weights,
                 verbose=verbose, time_limit=total_time_limit - (run_start - start),
             )[:2]
             torch.cuda.synchronize(device)

@@ -57,7 +57,8 @@ def _rule_batches(inds, dimension, combination_size, device):
         yield start, stop, definitions if use_complements else definitions[:stop]
 
 
-def gen_models_GPU(hyper_asgns, pos_hyper_asgns, neg_hyper_asgns, cs, n1, X_device):
+def gen_models_GPU(hyper_asgns, pos_hyper_asgns, neg_hyper_asgns, cs, n1, X_device,
+                   *, rule_weights=None):
     """Fit rules in bounded batches and write assignments in rule order."""
     samples, dimension = X_device.shape
     # Estimate the larger of the solve (points, LU, RHS, weights) and scoring
@@ -67,7 +68,11 @@ def gen_models_GPU(hyper_asgns, pos_hyper_asgns, neg_hyper_asgns, cs, n1, X_devi
     for first in range(0, len(cs), batch_size):
         definitions = cs[first:first + batch_size]
         rows = slice(n1 + first, n1 + first + len(definitions))
-        scores = fit_w(X_device, definitions) @ X_device.T
+        weights = fit_w(X_device, definitions)
+        scores = weights @ X_device.T
+        if rule_weights is not None:
+            rule_weights[rows].copy_(weights.detach())
+        del weights
         scores.sub_(1).sign_()
         # Defining samples lie on the split, up to numerical rounding.
         scores.scatter_(1, definitions, 0)
