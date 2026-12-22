@@ -4,6 +4,8 @@ from time import perf_counter
 
 import torch
 
+from ._triton import check_triton
+from .blocks import resolve_blocks
 from .auxfuncs.ancestry import _grow_configurations, _scoring_batches
 from .auxfuncs.candidates import _rule_batches, gen_models_GPU
 from .auxfuncs.features import embedding
@@ -40,7 +42,7 @@ def _timed_batches(chunks, splits, block_size, deadline):
 
 def HODT(
     inds, X, y, K, max_depth, N_min, poly_degree=1, candidate_prefix=None,
-    block_size_ncs=200_000, block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
+    block_size_ncs=None, block_size_sodt_vec=None,
     device="cuda", verbose=True, *, time_limit=None, timings=None, cache_rule_weights=False,
 ):
     """Search for a tree with K splits over the ordered sample indices inds.
@@ -50,6 +52,7 @@ def HODT(
     max_depth bounds internal-node depth (root at zero). When set, N_min
     requires strictly more than N_min assigned training samples in each leaf.
     Only inds[:candidate_prefix] may define splits (default: all inds).
+    Omitted block sizes are chosen before enumeration using available GPU memory.
     Scoring, leaf constraints and tree reconstruction use every row of X and y.
     cache_rule_weights=False saves memory by refitting the winning rules in
     float64. True keeps the search weights for every rule on device, avoiding
@@ -58,6 +61,7 @@ def HODT(
     and decode the best completed candidate, if any, on expiration.
     """
     deadline = None if time_limit is None else perf_counter() + time_limit
+    check_triton(device)
     X_embed = embedding(X, poly_degree)
     sample_count, dimension = X_embed.shape
     pool_size = _prefix_length(candidate_prefix, len(inds))
@@ -74,12 +78,19 @@ def HODT(
     omitted = pool_size - dimension
     use_complements = 0 < omitted < dimension
     combination_size = omitted if use_complements else dimension
-    block_index = K - 2 if use_complements else K - 1
-    block_size_sodt = block_size_sodt_vec[block_index]
     max_depth = K if max_depth is None else max_depth
     max_label = y.max().item()
     X_device, y_device = X_embed.to(device), y.to(device)
+    block_size_ncs, block_size_sodt = resolve_blocks(
+        X_device, max_label + 1, K, pool_size, max_depth, N_min, cache_rule_weights,
+        block_size_ncs, block_size_sodt_vec,
+    )
+    if verbose:
+        print(f"Rules={rule_count}, NCS block={block_size_ncs}, SODT block={block_size_sodt}")
 
+    omitted_indices = None
+    if K >= 2 and use_complements and omitted <= 2:
+        omitted_indices = torch.empty((rule_count, omitted), dtype=torch.long, device=device)
     assignments = torch.empty((rule_count, sample_count), dtype=torch.int8, device=device)
     positive = torch.empty_like(assignments)
     negative = torch.empty_like(assignments)
@@ -91,7 +102,7 @@ def HODT(
     evaluated = 0
     best_error = sample_count + 1
 
-    batches = _rule_batches(candidate_inds, dimension, combination_size, device)
+    batches = _rule_batches(candidate_inds, dimension, combination_size, device, omitted=omitted_indices)
     for stage, (start, stop, definitions) in enumerate(batches):
         if deadline is not None and perf_counter() >= deadline:
             break
@@ -106,7 +117,8 @@ def HODT(
         gen_models_GPU(assignments, positive, negative, definitions[start:stop], start, X_device,
                        rule_weights=rule_weights)
         chunks = _grow_configurations(
-            configurations, start, stop, definitions, assignments, int(block_size_ncs),
+            configurations, start, stop, definitions, assignments, block_size_ncs,
+            omitted=omitted_indices,
         )
         stage_count = 0
         if deadline is None:

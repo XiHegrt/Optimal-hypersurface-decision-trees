@@ -26,13 +26,19 @@ def _unrank_into(rows, first, indices, limits):
     rows[:, 0] = indices[ranks]
 
 
-def _rule_batches(inds, dimension, combination_size, device):
-    """Enumerate rules and their complements within the same candidate pool."""
+def _rule_batches(inds, dimension, combination_size, device, *, omitted=None):
+    """Enumerate rules, optionally saving each rule's omitted sample indices."""
     stages = len(inds)
     size = combination_size
     use_complements = size != dimension
     indices = torch.as_tensor(inds, dtype=torch.long, device=device)
     definitions = indices.new_empty((comb(stages, size), dimension))
+    if omitted is not None and (
+        not use_complements or size not in (1, 2) or omitted.shape != (len(definitions), size)
+        or omitted.device != indices.device or omitted.dtype != indices.dtype
+        or not omitted.is_contiguous()
+    ):
+        raise ValueError("Expected a contiguous omitted index table for one or two omissions.")
     # Only binomial counts are needed to recover prefixes. For a prefix
     # of length i, at most stages - size sample positions can be skipped.
     limits = indices.new_tensor([
@@ -47,11 +53,12 @@ def _rule_batches(inds, dimension, combination_size, device):
     for stage in range(stages):
         start, stop = comb(stage, size), comb(stage + 1, size)
         for first in range(start, stop, chunk):
-            rows = definitions[first:min(first + chunk, stop)]
+            last = min(first + chunk, stop)
+            rows = definitions[first:last]
             if use_complements:
-                omitted = indices.new_empty((len(rows), size))
-                _unrank_into(omitted, first, indices, limits)
-                rows.copy_(_complement_definitions(omitted, indices, dimension))
+                excluded = omitted[first:last] if omitted is not None else indices.new_empty((len(rows), size))
+                _unrank_into(excluded, first, indices, limits)
+                rows.copy_(_complement_definitions(excluded, indices, dimension))
             else:
                 _unrank_into(rows, first, indices, limits)
         yield start, stop, definitions if use_complements else definitions[:stop]

@@ -9,18 +9,19 @@ import numpy as np
 import torch
 
 if __package__:
+    from ._triton import check_triton
     from .hodt import HODT, _prefix_length
     from .run_hodt import load_dataset
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from ohsdt_triton_v3._triton import check_triton
     from ohsdt_triton_v3.hodt import HODT, _prefix_length
     from ohsdt_triton_v3.run_hodt import load_dataset
 
 
 def HODT_restart(
     X, y, K, max_depth, N_min, *, candidate_prefix=None, total_time_limit, poly_degree=1,
-    block_size_ncs=200_000,
-    block_size_sodt_vec=(30_000, 8_192, 64_000, 32_000, 100, 50),
+    block_size_ncs=None, block_size_sodt_vec=None,
     seed=2024, device="cuda", verbose=True, cache_rule_weights=False,
 ):
     """Return the best tree, its objective, and the run history.
@@ -29,6 +30,7 @@ def HODT_restart(
     A full candidate pool needs only one search. CUDA OOM ends the experiment.
     cache_rule_weights enables HODT's per-search weight cache for each run.
     """
+    check_triton(device)
     rng = np.random.default_rng(seed)
     candidate_prefix = _prefix_length(candidate_prefix, len(X))
     best_tree, best_cost = None, inf
@@ -90,8 +92,6 @@ if __name__ == "__main__":
     candidate_prefix = 20
     total_time_limit = 30 * 60
     seed = 2024
-    block_size_ncs = 20_000
-    block_size_sodt_vec = (3000, 2000, 1000, 500, 100, 50)
     verbose = False
 
     if dataset_path is None:
@@ -107,7 +107,6 @@ if __name__ == "__main__":
     tree, objective, history = HODT_restart(
         X, y, K, max_depth, N_min, candidate_prefix=candidate_prefix,
         total_time_limit=total_time_limit, poly_degree=poly_degree,
-        block_size_ncs=block_size_ncs, block_size_sodt_vec=block_size_sodt_vec,
         seed=seed, device=device, verbose=verbose,
     )
     print(f"Runs: {len(history)}")

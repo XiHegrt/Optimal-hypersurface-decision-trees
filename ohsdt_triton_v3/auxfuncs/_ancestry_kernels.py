@@ -4,32 +4,26 @@ import torch
 import triton
 import triton.language as tl
 
+from ._relation_kernels import pair_relations
+
 MAX_RELATION_BYTES = 8 * 1024**2
 MAX_UNFILTERED_BYTES = 8 * 1024**2
 
 
 @triton.jit(do_not_specialize=["start", "width", "count"])
 def _build_relations(
-    definitions, assignments, relations, start, width, count,
+    indices, assignments, relations, start, width, count,
     dimension: tl.constexpr, samples: tl.constexpr,
-    pair_block: tl.constexpr, definition_block: tl.constexpr,
+    pair_block: tl.constexpr, definition_block: tl.constexpr, omitted: tl.constexpr,
 ):
     index = tl.program_id(0) * pair_block + tl.arange(0, pair_block)
     old = index % width
     new = start + index // width
-    columns = tl.arange(0, definition_block)
     pairs_in_range = index < count
-    mask = (pairs_in_range & (old < new))[:, None] & (columns[None, :] < dimension)
-    old64 = old[:, None].to(tl.int64)
-    new64 = new[:, None].to(tl.int64)
-    old_columns = tl.load(definitions + old64 * dimension + columns[None, :], mask, other=0)
-    new_columns = tl.load(definitions + new64 * dimension + columns[None, :], mask, other=0)
-    row = tl.load(assignments + new64 * samples + old_columns, mask, other=0).to(tl.int32)
-    col = tl.load(assignments + old64 * samples + new_columns, mask, other=0).to(tl.int32)
-    row_sum = tl.sum(row, 1)
-    col_sum = tl.sum(col, 1)
-    row_one_side = tl.abs(row_sum) >= tl.sum((row != 0).to(tl.int32), 1)
-    col_one_side = tl.abs(col_sum) >= tl.sum((col != 0).to(tl.int32), 1)
+    row_sum, col_sum, row_one_side, col_one_side = pair_relations(
+        indices, assignments, old, new, pairs_in_range & (old < new),
+        dimension, samples, definition_block, omitted,
+    )
 
     # The low and high three bits hold the two directional relations.
     # Two bits encode sign + 1. The third records the unsplit side test;
@@ -91,7 +85,7 @@ def _filter_extensions(
     tl.store(destination, value, keep[:, None] & (row[None, :] < splits + 2))
 
 
-def _grow_epoch(configurations, start, stop, definitions, assignments, block_size):
+def _grow_epoch(configurations, start, stop, indices, assignments, block_size, omitted):
     device = assignments.device
     singletons = torch.zeros((stop, 2, 1), dtype=torch.int32, device=device)
     singletons[:, 0, 0] = torch.arange(stop, dtype=torch.int32, device=device)
@@ -99,12 +93,12 @@ def _grow_epoch(configurations, start, stop, definitions, assignments, block_siz
 
     relation_count = (stop - start) * stop
     relations = torch.empty(relation_count, dtype=torch.uint8, device=device)
-    dimension = definitions.shape[1]
+    dimension = indices.shape[1]
     definition_block = triton.next_power_of_2(dimension)
     pair_block = max(8, 256 // definition_block)
     _build_relations[(triton.cdiv(relation_count, pair_block),)](
-        definitions, assignments, relations, start, stop, relation_count,
-        dimension, assignments.shape[1], pair_block, definition_block,
+        indices, assignments, relations, start, stop, relation_count,
+        dimension, assignments.shape[1], pair_block, definition_block, omitted,
     )
 
     # Grow sizes in ascending order so each size can use prefixes formed by
@@ -141,10 +135,14 @@ def _grow_epoch(configurations, start, stop, definitions, assignments, block_siz
             configurations[k + 1] = outputs[0] if len(outputs) == 1 else torch.cat(outputs)
 
 
-def grow_configurations(configurations, start, stop, definitions, assignments, block_size):
+def grow_configurations(configurations, start, stop, definitions, assignments, block_size, *, omitted=None):
     """Grow one stage while bounding the temporary table of rule relations."""
     # Restrict large stages to smaller rule ranges. This avoids extending
     # prefixes with rules preceding their last index, while preserving order.
     epoch_size = min(max(1, MAX_RELATION_BYTES // stop), max(64, (stop - start + 7) // 8))
+    indices = definitions if omitted is None else omitted
     for first in range(start, stop, epoch_size):
-        yield from _grow_epoch(configurations, first, min(first + epoch_size, stop), definitions, assignments, block_size)
+        yield from _grow_epoch(
+            configurations, first, min(first + epoch_size, stop), indices, assignments,
+            block_size, omitted is not None,
+        )

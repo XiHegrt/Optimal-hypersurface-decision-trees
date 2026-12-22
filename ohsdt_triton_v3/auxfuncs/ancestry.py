@@ -1,3 +1,5 @@
+from functools import partial
+
 import torch
 
 from .._triton import load_kernels
@@ -72,21 +74,22 @@ def _pair_chunk_torch(definitions, assignments, start, width, offset, length):
     return pairs[keep].reshape(-1, 3, 2)
 
 
-def _grow_pairs(configurations, start, stop, definitions, assignments, block_size):
+def _grow_pairs(configurations, start, stop, definitions, assignments, block_size, *, omitted=None):
     # Enumerate a rectangular tile in new-rule order and then old-rule order.
     # Removing old >= new keeps the legacy order and SODT block boundaries.
     width = stop - 1
     pair_count = (stop - start) * width
     pair_chunk = _pair_chunk_torch
+    indices = definitions if omitted is None else omitted
     if (
-        0 < pair_count <= 2**31 - 1 and 1 <= definitions.shape[1] <= 256
-        and definitions.dtype in (torch.int32, torch.int64)
+        0 < pair_count <= 2**31 - 1 and 1 <= indices.shape[1] <= 256
+        and indices.dtype in (torch.int32, torch.int64)
         and assignments.dtype == torch.int8
-        and definitions.is_contiguous() and assignments.is_contiguous()
+        and indices.is_contiguous() and assignments.is_contiguous()
     ):
         kernels = load_kernels("._pair_kernels", __package__, assignments.device)
         if kernels is not None:
-            pair_chunk = kernels.pair_chunk
+            pair_chunk = partial(kernels.pair_chunk, omitted=omitted)
 
     block_size = min(block_size, _CONFIG_BUFFER_BYTES // (3 * 2 * 4))
     for offset in range(0, pair_count, block_size):
@@ -122,29 +125,35 @@ def _grow_incrementally(configurations, start, stop, definitions, assignments, b
     configurations[1] = singletons
 
 
-def _grow_configurations(configurations, start, stop, definitions, assignments, block_size):
+def _grow_configurations(configurations, start, stop, definitions, assignments, block_size, *, omitted=None):
     """Yield completed configurations and retain the prefixes needed by later stages."""
     if start >= stop:
         return
+    if omitted is not None:
+        # Later stages have not populated their rows yet.
+        omitted = omitted[:stop]
+    indices = definitions if omitted is None else omitted
     splits = len(configurations) - 1
     cuda_batch = (
         splits >= 2 and len(configurations[1]) == start and block_size > 0
-        and assignments.is_cuda and definitions.device == assignments.device
+        and assignments.is_cuda and indices.device == assignments.device
     )
     if cuda_batch and splits == 2:
-        yield from _grow_pairs(configurations, start, stop, definitions, assignments, block_size)
+        yield from _grow_pairs(
+            configurations, start, stop, definitions, assignments, block_size, omitted=omitted,
+        )
         return
     if (
         cuda_batch and 3 <= splits <= 12 and stop < 2**23
-        and 1 <= definitions.shape[1] <= 256
-        and definitions.dtype in (torch.int32, torch.int64)
+        and 1 <= indices.shape[1] <= 256
+        and indices.dtype in (torch.int32, torch.int64)
         and assignments.dtype == torch.int8
-        and definitions.is_contiguous() and assignments.is_contiguous()
+        and indices.is_contiguous() and assignments.is_contiguous()
     ):
         kernels = load_kernels("._ancestry_kernels", __package__, assignments.device)
         if kernels is not None:
             yield from kernels.grow_configurations(
-                configurations, start, stop, definitions, assignments, block_size,
+                configurations, start, stop, definitions, assignments, block_size, omitted=omitted,
             )
             return
 

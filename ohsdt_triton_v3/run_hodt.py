@@ -34,8 +34,6 @@ if __name__ == "__main__":
     N_min = None
     poly_degree = 1
     candidate_prefix = 50
-    block_size_ncs = 20_000
-    block_size_sodt = (3000, 2000, 1000, 500, 100, 50)
     verbose = True
 
     if dataset_path is None:
@@ -50,8 +48,7 @@ if __name__ == "__main__":
     start = perf_counter()
     result = HODT(
         range(len(X)), X, y, K, max_depth, N_min, poly_degree=poly_degree,
-        candidate_prefix=candidate_prefix, block_size_ncs=block_size_ncs,
-        block_size_sodt_vec=block_size_sodt,
+        candidate_prefix=candidate_prefix,
         device=device, verbose=verbose,
     )
     tree, objective = result[:2]

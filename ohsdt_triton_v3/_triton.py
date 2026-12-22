@@ -1,4 +1,4 @@
-"""Load the optional NVIDIA Triton backend when its build tools are available."""
+"""Check the CUDA/Triton environment and load supported kernels."""
 
 import os
 import sysconfig
@@ -34,6 +34,20 @@ def _triton_ready(device_index):
 @cache
 def _kernel_module(module_name, package):
     return import_module(module_name, package)
+
+
+def check_triton(device):
+    """Fail early on an unusable backend, preserving per-kernel fallbacks."""
+    device = torch.device(device)
+    if device.type != "cuda" or not torch.cuda.is_available():
+        raise RuntimeError("HODT requires an available CUDA device.")
+    with torch.cuda.device(device):
+        current = torch.cuda.current_device()
+        if not _triton_ready(current):
+            raise RuntimeError(
+                f"Triton is unavailable on cuda:{current}. Check the GPU (SM 7.5+), "
+                "Triton installation, compiler and Python.h include path (CPATH)."
+            )
 
 
 def load_kernels(module_name, package, device):

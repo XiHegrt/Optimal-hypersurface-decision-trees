@@ -55,6 +55,23 @@ noise. HODT and HODT_restart add no noise to the supplied tensors.
 
 ## Search and scoring
 
+For a prefix of length `m`, let `R = C(m, d)`. Before ancestry filtering,
+the counts for one, two and three splits are `R`, `C(R, 2)` and `C(R, 3)`.
+At `m = d + 1` these grow as O(d), O(d²) and O(d³). At `m = d + 2` they
+grow as O(d²), O(d⁴) and O(d⁶). These counts exclude fitting and scoring.
+When the complement has one or two entries and is smaller than the
+definition, the ancestry kernels use it to skip shared defining points.
+Points omitted by both rules contribute to neither direction.
+
+Before each search, HODT chooses the generation and scoring batch sizes
+using available CUDA memory, the rule tables, tree depth, class count and
+estimated tree expansion. Both size arguments default to `None`. A supplied
+`block_size_ncs` or `block_size_sodt_vec` takes precedence. The vector uses
+the existing index `K - 2` for complement enumeration and `K - 1` otherwise.
+Different scoring blocks may break ties differently or affect timed runs.
+For K ≥ 3, retained partial configurations can exceed available memory
+even with small batches. The planner warns when the upper bound is large.
+
 The CUDA path scores unconstrained two-split trees directly from rule
 pairs. For general K it combines reachability and histogram accumulation.
 Candidate generation enumerates only combinations of the required size,
@@ -93,6 +110,9 @@ of (remaining quota + 1) over leaves, which can still grow with tree size.
 ## Running the example and CUDA tests
 
 Run the example from the workspace root with the repository virtualenv.
+Both search entry points check the CUDA and Triton environment at startup
+and raise `RuntimeError` if it is unavailable. Individual operations can
+still use PyTorch when their Triton kernels do not support an input.
 Triton uses a C compiler and the active Python interpreter's headers.
 If the headers are outside the standard include directories, provide them
 through `CPATH`. This workspace can use the bundled Python 3.12 headers.
