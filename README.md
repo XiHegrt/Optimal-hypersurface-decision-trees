@@ -1,6 +1,6 @@
 # Optimal Hypersurface Decision Trees (OHSDT)
 
-This repository accompanies the paper [*Optimal Hypersurface Decision Trees*](https://openreview.net/forum?id=KLvPJuCIpJ). It provides GPU implementations for constructing size-constrained classification trees with hyperplane or polynomial hypersurface splits.
+This repository accompanies the paper [*Optimal Hypersurface Decision Trees*](https://arxiv.org/pdf/2509.12057). It provides GPU implementations for constructing size-constrained classification trees with hyperplane or polynomial hypersurface splits.
 
 Given a training set and a fixed number of internal nodes, `K`, the solver minimizes the number of misclassified training samples (0–1 loss). It uses polynomial feature lifting, batched enumeration of split configurations, safe geometric pruning based on ancestry relations, and vectorized tree construction.
 
