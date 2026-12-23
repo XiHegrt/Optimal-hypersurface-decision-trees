@@ -1,3 +1,4 @@
+import argparse
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -25,9 +26,12 @@ if __name__ == "__main__":
     else:
         # A direct editor launch puts the script's directory on the import path.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from ohsdt_triton_v3 import HODT
+        from ohsdt_triton import HODT
 
     dataset_path = None  # Set to a CSV path to use its last column as labels.
+    parser = argparse.ArgumentParser(description="Run the Triton OHSDT example.")
+    parser.add_argument("--dataset", default=dataset_path, help="Path to a headerless CSV.")
+    dataset_path = parser.parse_args().dataset
     device = "cuda"
     K = 2
     max_depth = 3

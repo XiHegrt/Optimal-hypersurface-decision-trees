@@ -1,3 +1,4 @@
+import argparse
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -24,10 +25,15 @@ if __name__ == "__main__":
     else:
         # A direct editor launch puts the script's directory on the import path.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from ohsdt_torch_v2 import HODT
+        from ohsdt_torch import HODT
 
     dataset_path = None  # Set to a CSV path to use its last column as labels.
     device = "cuda"
+    parser = argparse.ArgumentParser(description="Run the PyTorch OHSDT example.")
+    parser.add_argument("--dataset", default=dataset_path, help="Path to a headerless CSV.")
+    parser.add_argument("--device", default=device, help="PyTorch device (e.g. cpu or cuda).")
+    args = parser.parse_args()
+    dataset_path, device = args.dataset, args.device
     K = 2
     max_depth = 3
     N_min = None

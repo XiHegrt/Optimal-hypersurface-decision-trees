@@ -11,6 +11,7 @@ from .auxfuncs.candidates import _rule_batches, gen_models_GPU
 from .auxfuncs.features import embedding
 from .auxfuncs.tree import Tree, decode_tree
 from .sodt.search import map_sodt
+from .shortcut.direct_construction import direct_construction
 
 
 def _prefix_length(candidate_prefix, count):
@@ -44,6 +45,7 @@ def HODT(
     inds, X, y, K, max_depth, N_min, poly_degree=1, candidate_prefix=None,
     block_size_ncs=None, block_size_sodt_vec=None,
     device="cuda", verbose=True, *, time_limit=None, timings=None, cache_rule_weights=False,
+    try_direct=True,
 ):
     """Search for a tree with K splits over the ordered sample indices inds.
 
@@ -51,7 +53,9 @@ def HODT(
     Split realization assumes general position in the embedded feature space.
     max_depth bounds internal-node depth (root at zero). When set, N_min
     requires strictly more than N_min assigned training samples in each leaf.
-    Only inds[:candidate_prefix] may define splits (default: all inds).
+    Direct construction uses all training rows. Set try_direct=False to run
+    just the enumeration search. In the enumeration search,
+    only inds[:candidate_prefix] may define splits (default: all inds).
     Omitted block sizes are chosen before enumeration using available GPU memory.
     Scoring, leaf constraints and tree reconstruction use every row of X and y.
     cache_rule_weights=False saves memory by refitting the winning rules in
@@ -65,6 +69,18 @@ def HODT(
     X_embed = embedding(X, poly_degree)
     sample_count, dimension = X_embed.shape
     pool_size = _prefix_length(candidate_prefix, len(inds))
+    max_depth = K if max_depth is None else max_depth
+    if try_direct and (deadline is None or perf_counter() < deadline):
+        direct_features = X_embed.to(device)
+        if X.device != direct_features.device:
+            direct_features = embedding(X.to(device), poly_degree)
+        result = direct_construction(direct_features, y.to(device), K, max_depth, N_min, deadline=deadline)
+        del direct_features
+        if result is not None:
+            if verbose:
+                print(f"Direct construction found an optimal tree with objective {result[1]}")
+            return result
+
     candidate_inds = inds[:pool_size]
     rule_count = comb(pool_size, dimension)
     if rule_count < K:
@@ -78,7 +94,6 @@ def HODT(
     omitted = pool_size - dimension
     use_complements = 0 < omitted < dimension
     combination_size = omitted if use_complements else dimension
-    max_depth = K if max_depth is None else max_depth
     max_label = y.max().item()
     X_device, y_device = X_embed.to(device), y.to(device)
     block_size_ncs, block_size_sodt = resolve_blocks(

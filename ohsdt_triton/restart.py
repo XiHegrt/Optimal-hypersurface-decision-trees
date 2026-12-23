@@ -14,9 +14,9 @@ if __package__:
     from .run_hodt import load_dataset
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from ohsdt_triton_v3._triton import check_triton
-    from ohsdt_triton_v3.hodt import HODT, _prefix_length
-    from ohsdt_triton_v3.run_hodt import load_dataset
+    from ohsdt_triton._triton import check_triton
+    from ohsdt_triton.hodt import HODT, _prefix_length
+    from ohsdt_triton.run_hodt import load_dataset
 
 
 def HODT_restart(
@@ -34,6 +34,8 @@ def HODT_restart(
     rng = np.random.default_rng(seed)
     candidate_prefix = _prefix_length(candidate_prefix, len(X))
     best_tree, best_cost = None, inf
+    counts = y.unique(return_counts=True)[1]
+    lower_bound = len(y) - int(counts.sort(descending=True).values[:K + 1].sum())
     history = []
     start = perf_counter()
 
@@ -48,7 +50,7 @@ def HODT_restart(
                 inds, X, y, K, max_depth, N_min, poly_degree=poly_degree,
                 candidate_prefix=candidate_prefix, block_size_ncs=block_size_ncs,
                 block_size_sodt_vec=block_size_sodt_vec, device=device,
-                cache_rule_weights=cache_rule_weights,
+                cache_rule_weights=cache_rule_weights, try_direct=not history,
                 verbose=verbose, time_limit=total_time_limit - (run_start - start),
             )[:2]
             torch.cuda.synchronize(device)
@@ -76,7 +78,7 @@ def HODT_restart(
         print(record)
         del tree
 
-        if status != "completed" or best_cost == 0 or candidate_prefix == len(X) or cost == inf:
+        if status != "completed" or best_cost == lower_bound or candidate_prefix == len(X) or cost == inf:
             break
 
     return best_tree, best_cost, history
